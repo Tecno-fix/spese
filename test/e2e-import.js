@@ -1,0 +1,23 @@
+const { chromium, devices } = require('playwright');
+const BACK = process.argv[2], SHOTS = process.argv[3];
+(async () => {
+  const b = await chromium.launch();
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'it-IT', timezoneId: 'Europe/Rome' });
+  const page = await ctx.newPage();
+  const errs = []; page.on('pageerror', (e) => errs.push('pageerror: ' + e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
+  await page.goto('http://localhost:8765/'); await page.waitForSelector('#screen .card');
+  await page.screenshot({ path: SHOTS + '/01-vuota.png' });
+  await page.click('text=Importa da Money Pro / backup');
+  await page.locator('input[type=file]').first().setInputFiles(BACK);
+  await page.waitForSelector('text=Anteprima importazione', { timeout: 60000 });
+  await page.screenshot({ path: SHOTS + '/02-anteprima.png' });
+  const prev = await page.locator('.sheet').innerText(); console.log('--- ANTEPRIMA ---\n' + prev);
+  await page.click('text=Importa e sostituisci'); await page.waitForSelector('.hero', { timeout: 30000 });
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: SHOTS + '/03-home.png' });
+  const st = await page.evaluate(() => { const { S, Store } = window.__app; const bal = Store.balances(); return { tx: S.transactions.length, cats: S.categories.length, accs: S.accounts.length, rec: S.recurring.length, bal: S.accounts.filter(a => !a.archived).map(a => [a.name, bal.get(a.id)]) }; });
+  console.log('STATE', JSON.stringify(st));
+  console.log('HOME TEXT:', (await page.locator('#screen').innerText()).replace(/\n+/g, ' | ').slice(0, 900));
+  console.log('ERRORS:', errs.length ? errs : 'nessuno');
+  await b.close();
+})().catch((e) => { console.error('FAIL', e); process.exit(1); });
