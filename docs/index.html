@@ -1326,7 +1326,18 @@ const Statements = (() => {
 
   // arrotondamento all'euro per eccesso: predefinito per N26 (come registri a mano), non per Bper (lì gli importi sono esatti)
   const suggestRound = (set) => Object.fromEntries(Object.values(set.sections).map((S) => [S.key, S.bank === 'n26' && S.sec === 'conto']));
-  return { suggestRound, cents, itemsToLines, pdfToLines, detect, parseN26, parseBper, parseLines, combine, suggestMapping, suggestStart, plan, adjustTx, balanceAt, makeSuggester, noteFor, isoToMs, msToIso, fmtIso, dayDiff, eff };
+  // Due conti con differenza uguale e opposta (±1 €) = quasi certamente un giro tra i due registrato male o mancante:
+  // meglio registrare il giro che mettere due rettifiche. balances: [{key,accountId,diff,isNew,label}]
+  function suggestFix(balances) {
+    const c = balances.filter((b) => b.diff !== 0 && !b.isNew);
+    for (const inflow of c.filter((b) => b.diff > 0)) for (const out of c.filter((b) => b.diff < 0)) {
+      if (inflow.accountId === out.accountId || Math.abs(inflow.diff + out.diff) > 100 || -out.diff < 100) continue;
+      return { fromKey: out.key, toKey: inflow.key, from: out.accountId, to: inflow.accountId, cents: -out.diff, fromLabel: out.label, toLabel: inflow.label };
+    }
+    return null;
+  }
+  const fixTx = (f, iso, uidFn) => ({ id: (uidFn || (() => 'F' + Date.now()))(), kind: 'xfer', date: isoToMs(iso), accountId: f.from, cents: f.cents, toAccountId: f.to, toCents: f.cents, splits: [], note: 'Giro mancante trovato confrontando gli estratti', auto: false, planId: null, pending: true, atts: [], ext: { src: 'stmt-fix' } });
+  return { suggestFix, fixTx, suggestRound, cents, itemsToLines, pdfToLines, detect, parseN26, parseBper, parseLines, combine, suggestMapping, suggestStart, plan, adjustTx, balanceAt, makeSuggester, noteFor, isoToMs, msToIso, fmtIso, dayDiff, eff };
 })();
 
 
@@ -2398,9 +2409,18 @@ function openStatementImport() {
       const keepSet = cfg.keepLeftover;
       // saldi dopo l'importazione, tenendo conto di quali "previsti" restano
       const after = { accounts: [...S.accounts, ...P.newAccounts], transactions: [...S.transactions.filter((t) => !P.remove.includes(t.id) && (!P.leftover.includes(t) || keepSet.has(t.id))), ...P.add.map((x) => x.tx)] };
-      const bal = P.balances.map((b) => { const app = Statements.balanceAt(after, b.accountId, b.to); return { ...b, app, diff: b.bank - app }; });
+      const calc = (aft) => P.balances.map((b) => { const app = Statements.balanceAt(aft, b.accountId, b.to); return { ...b, app, diff: b.bank - app }; });
+      let bal = calc(after);
+      // giro mancante: differenze uguali e opposte tra due conti -> si registra il giro invece di due rettifiche
+      const fixSug = Statements.suggestFix(bal);
+      let fixTx = null;
+      if (fixSug && !cfg.fixOff) {
+        const startIso = [fixSug.fromKey, fixSug.toKey].map((k) => cfg.start[k]).sort()[0];
+        fixTx = Statements.fixTx(fixSug, Statements.msToIso(Statements.isoToMs(startIso) - 864e5), uid);
+        after.transactions = [...after.transactions, fixTx]; bal = calc(after);
+      }
       const adj = bal.filter((b) => b.diff !== 0 && !b.isNew && !cfg.adjustOff.has(b.key));
-      const nImport = P.add.length + adj.length;
+      const nImport = P.add.length + adj.length + (fixTx ? 1 : 0);
       const upd = () => setTimeout(draw, 0);
 
       const warn = [...errors, ...set.warnings];
@@ -2449,6 +2469,10 @@ function openStatementImport() {
             h('div', { class: 'grow' }, h('div', { class: 't' }, `${Dt.full(t.date)} · ${t.note || (t.splits && t.splits[0] && t.splits[0].categoryId ? Idx.cats.path(t.splits[0].categoryId).join(' › ') : t.kind === 'xfer' ? 'Giro tra conti' : 'Senza nota')}`), h('div', { class: 'sub' }, `${(Idx.acc.get(t.accountId) || {}).name || ''} · ${Money.fmt(t.cents, 'EUR')} · generato da una ricorrenza`)),
             h('span', { class: 'small muted' }, 'elimina'))))] : null,
 
+        fixSug ? h('div', { class: 'banner', style: 'display:block;margin-top:12px' },
+          h('label', { style: 'display:flex;gap:10px;align-items:flex-start' },
+            h('input', { type: 'checkbox', style: 'width:22px;min-height:22px;flex:none', checked: !cfg.fixOff, onchange: (e) => { cfg.fixOff = !e.target.checked; upd(); } }),
+            h('span', null, h('b', null, `Giro mancante di ${Money.fmt(fixSug.cents, 'EUR')}`), ` da ${fixSug.fromLabel.replace(/^(N26|Bper) · /, '$1 ')} a ${fixSug.toLabel.replace(/^(N26|Bper) · /, '$1 ')}. Le due differenze sono uguali e opposte: un giro tra i due conti non è stato registrato. Lo aggiungo al 31 ottobre invece delle rettifiche.`))) : null,
         h('h2', null, 'Controllo saldi a fine estratto'),
         h('div', { class: 'card pad' },
           bal.length ? h('table', { class: 'tbl' }, h('tr', null, h('th', null, 'Conto'), h('th', null, 'App'), h('th', null, 'Banca'), h('th', null, 'Diff.')),
@@ -2459,14 +2483,14 @@ function openStatementImport() {
               h('input', { type: 'checkbox', style: 'width:22px;min-height:22px', checked: !cfg.adjustOff.has(b.key), onchange: (e) => { if (e.target.checked) cfg.adjustOff.delete(b.key); else cfg.adjustOff.add(b.key); upd(); } }),
               h('span', null, `Rettifica ${signed(b.diff)} su ${b.label.replace(/^(N26|Bper) · /, '$1 ')}`)))) : null),
 
-        h('button', { class: 'btn primary block', style: 'margin-top:14px', disabled: nImport === 0 || undefined, onclick: (e) => doImport(e.target, P, adj) }, nImport ? `Importa ${nImport} movimenti` : 'Niente da importare'),
+        h('button', { class: 'btn primary block', style: 'margin-top:14px', disabled: nImport === 0 || undefined, onclick: (e) => doImport(e.target, P, adj, fixTx) }, nImport ? `Importa ${nImport} movimenti` : 'Niente da importare'),
         h('p', { class: 'small muted', style: 'margin:8px 2px 24px' }, 'Prima di importare salvo una copia di sicurezza automatica: la ritrovi in Altro → Backup → Copie di sicurezza.'),
       ];
 
-      function doImport(btn, Pl, adjList) {
+      function doImport(btn, Pl, adjList, fixT) {
         btn.disabled = true;
         guard(async () => {
-          const tx = [...Pl.add.map((x) => x.tx), ...adjList.map((b) => Statements.adjustTx(b, uid))];
+          const tx = [...Pl.add.map((x) => x.tx), ...adjList.map((b) => Statements.adjustTx(b, uid)), ...(fixT ? [fixT] : [])];
           const del = [...Pl.remove, ...Pl.leftover.filter((t) => !keepSet.has(t.id)).map((t) => t.id)];
           await Store.applyImport({ accounts: Pl.newAccounts, tx, del, reason: 'prima dell\'importazione degli estratti conto' });
           const n = tx.length, nRepl = Pl.replaced.length, nGone = del.length - nRepl;

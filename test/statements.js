@@ -265,6 +265,17 @@ ok('arrotondamento: 6,99→7 e 3,11→4 e un movimento a mano già arrotondato n
   assert.strictEqual(P.rounding, 89 + 89);
 });
 
+ok('giro mancante: differenze uguali e opposte -> un giro invece di due rettifiche', () => {
+  const f = St.suggestFix([{ key: 'a', accountId: 'N', diff: 20001, isNew: false, label: 'N26' }, { key: 'b', accountId: 'M', diff: -20000, isNew: false, label: 'Musina' }, { key: 'c', accountId: 'B', diff: 0, isNew: false, label: 'Bper' }]);
+  assert.strictEqual(f.from, 'M'); assert.strictEqual(f.to, 'N'); assert.strictEqual(f.cents, 20000);
+  const t = St.fixTx(f, '2030-01-31', uid); assert.strictEqual(t.kind, 'xfer'); assert.strictEqual(t.cents, t.toCents);
+  // dopo il giro resta solo 1 cent su N26
+  const after = { accounts: [mk('N', 'N', 0, 0), mk('M', 'M', 1, 20000)], transactions: [t] };
+  assert.strictEqual(St.balanceAt(after, 'M', '2030-12-31'), 0); assert.strictEqual(St.balanceAt(after, 'N', '2030-12-31'), 20000);
+  assert.strictEqual(St.suggestFix([{ key: 'a', accountId: 'N', diff: 5000, isNew: false }, { key: 'b', accountId: 'M', diff: -20000, isNew: false }]), null); // non opposte
+  assert.strictEqual(St.suggestFix([{ key: 'a', accountId: 'N', diff: 1, isNew: false }, { key: 'b', accountId: 'M', diff: -1, isNew: false }]), null);      // sotto 1 euro
+});
+
 /* ---------- Bper nel piano ---------- */
 ok('piano Bper: saldo disponibile = contabile + da contabilizzare, importi esatti', () => {
   const s = St.combine([pB]);

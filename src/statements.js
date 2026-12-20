@@ -552,6 +552,17 @@ const Statements = (() => {
 
   // arrotondamento all'euro per eccesso: predefinito per N26 (come registri a mano), non per Bper (lì gli importi sono esatti)
   const suggestRound = (set) => Object.fromEntries(Object.values(set.sections).map((S) => [S.key, S.bank === 'n26' && S.sec === 'conto']));
-  return { suggestRound, cents, itemsToLines, pdfToLines, detect, parseN26, parseBper, parseLines, combine, suggestMapping, suggestStart, plan, adjustTx, balanceAt, makeSuggester, noteFor, isoToMs, msToIso, fmtIso, dayDiff, eff };
+  // Due conti con differenza uguale e opposta (±1 €) = quasi certamente un giro tra i due registrato male o mancante:
+  // meglio registrare il giro che mettere due rettifiche. balances: [{key,accountId,diff,isNew,label}]
+  function suggestFix(balances) {
+    const c = balances.filter((b) => b.diff !== 0 && !b.isNew);
+    for (const inflow of c.filter((b) => b.diff > 0)) for (const out of c.filter((b) => b.diff < 0)) {
+      if (inflow.accountId === out.accountId || Math.abs(inflow.diff + out.diff) > 100 || -out.diff < 100) continue;
+      return { fromKey: out.key, toKey: inflow.key, from: out.accountId, to: inflow.accountId, cents: -out.diff, fromLabel: out.label, toLabel: inflow.label };
+    }
+    return null;
+  }
+  const fixTx = (f, iso, uidFn) => ({ id: (uidFn || (() => 'F' + Date.now()))(), kind: 'xfer', date: isoToMs(iso), accountId: f.from, cents: f.cents, toAccountId: f.to, toCents: f.cents, splits: [], note: 'Giro mancante trovato confrontando gli estratti', auto: false, planId: null, pending: true, atts: [], ext: { src: 'stmt-fix' } });
+  return { suggestFix, fixTx, suggestRound, cents, itemsToLines, pdfToLines, detect, parseN26, parseBper, parseLines, combine, suggestMapping, suggestStart, plan, adjustTx, balanceAt, makeSuggester, noteFor, isoToMs, msToIso, fmtIso, dayDiff, eff };
 })();
 if (typeof module !== 'undefined') module.exports = { Statements };
