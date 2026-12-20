@@ -148,6 +148,20 @@ const Store = (() => {
     await replaceAll({ ...JSON.parse(s.json), attachments: null }, 'prima del ripristino', { keepAtt: true });
   }
 
+  /* ---- aggiunte/eliminazioni in blocco (importazione estratti conto): tutto o niente, con copia di sicurezza ---- */
+  async function applyImport({ accounts = [], tx = [], del = [], reason }) {
+    const gone = new Set(del);
+    const accs = [...S.accounts.filter((a) => !accounts.some((n) => n.id === a.id)), ...accounts];
+    const nextTx = [...S.transactions.filter((t) => !gone.has(t.id)), ...tx];
+    const errs = Importer.validate({ accounts: accs, categories: S.categories, transactions: nextTx, recurring: S.recurring });
+    if (errs.length) throw new Error('Importazione annullata, dati non coerenti: ' + errs.slice(0, 2).join('; '));
+    await snapshot(reason || 'prima di importare');
+    const attIds = S.transactions.filter((t) => gone.has(t.id)).flatMap((t) => t.atts || []);
+    await commit([{ store: 'accounts', put: accounts }, { store: 'transactions', put: tx, del }, { store: 'att', del: attIds }]);
+    S.accounts = accs; S.transactions = nextTx;
+    emit();
+  }
+
   /* ---- sostituzione totale (import / ripristino) ---- */
   async function replaceAll(data, reason, { keepAtt = false } = {}) {
     const errs = Importer.validate(data);
@@ -180,5 +194,5 @@ const Store = (() => {
     return { ...d, attachments: (o.attachments || []).map((a) => ({ id: a.id, name: a.name, type: a.type, bytes: unb64(a.b64) })), createdAt: o.createdAt };
   }
 
-  return { S, Idx, load, on, emit, sortedTx, balances, setMeta, saveTx, deleteTx, saveAccount, deleteAccount, saveCategory, saveCategories, catUsage, moveCategory, mergeCategory, deleteCategory, saveRecurring, deleteRecurring, applyDue, putAtt, getAtt, delAtt, snapshot, listSnaps, restoreSnap, replaceAll, exportJSON, parseBackupJSON, dataOnly };
+  return { S, Idx, load, on, emit, sortedTx, balances, setMeta, saveTx, deleteTx, saveAccount, deleteAccount, saveCategory, saveCategories, catUsage, moveCategory, mergeCategory, deleteCategory, saveRecurring, deleteRecurring, applyDue, applyImport, putAtt, getAtt, delAtt, snapshot, listSnaps, restoreSnap, replaceAll, exportJSON, parseBackupJSON, dataOnly };
 })();

@@ -211,6 +211,7 @@ function viewMore() {
     item('Conti', `${S.accounts.filter((a) => !a.archived).length} attivi, ${S.accounts.filter((a) => a.archived).length} archiviati`, () => push('accounts')),
     item('Ricorrenze', `${nRec} attive`, () => push('recurring'))));
   v.append(h('h2', null, 'Dati'), h('div', { class: 'card' },
+    item('Importa da estratto conto (PDF)', 'N26 e Bper: aggiunge i movimenti mancanti', () => openStatementImport()),
     item('Backup, ripristino e importazione', S.meta.lastBackup ? 'Ultimo backup: ' + Dt.full(S.meta.lastBackup) : 'Importa da Money Pro, esporta una copia', () => push('backup')),
     item('Controllo dati', 'Verifica l\'integrità e i totali', () => push('check'))));
   v.append(h('h2', null, 'Aspetto'), h('div', { class: 'card pad' }, selectEl([['auto', 'Automatico (come il telefono)'], ['light', 'Chiaro'], ['dark', 'Scuro']], localStorage.getItem('theme') || 'auto', (x) => { localStorage.setItem('theme', x); applyTheme(); }, { 'aria-label': 'Tema' })));
