@@ -55,7 +55,7 @@ function openStatementImport() {
   function stepReview(parsedIn, set, errors) {
     const parsed = [...parsedIn].sort((a, b) => (a.bank < b.bank ? -1 : a.bank > b.bank ? 1 : a.from < b.from ? -1 : 1));
     const map = Statements.suggestMapping(set, data());
-    const cfg = { map, start: Statements.suggestStart(set, data(), map), newName: {}, keepLeftover: new Set(), adjustOff: new Set() };
+    const cfg = { map, start: Statements.suggestStart(set, data(), map), newName: {}, round: Statements.suggestRound(set), keepLeftover: new Set(), adjustOff: new Set() };
     const secs = Object.values(set.sections).sort((a, b) => (a.bank < b.bank ? -1 : a.bank > b.bank ? 1 : a.sec === 'conto' ? -1 : b.sec === 'conto' ? 1 : a.sec < b.sec ? -1 : 1));
     const accOptions = () => [...S.accounts].sort((a, b) => (a.archived - b.archived) || (a.order - b.order)).map((a) => [a.id, `${a.name}${a.archived ? ' (archiviato)' : ''} · ${Money.fmt(Store.balances().get(a.id) || 0, a.currency)}`]);
     const recalcStart = (key) => { // cambiato il collegamento: proponi di nuovo la data di inizio
@@ -92,7 +92,10 @@ function openStatementImport() {
             h('div', { class: 't', style: 'font-weight:600' }, S2.label),
             h('div', { class: 'small muted', style: 'margin:2px 0 6px' }, `${S2.entries.length} movimenti dal ${Statements.fmtIso(S2.from)} al ${Statements.fmtIso(S2.to)} · saldo banca ${S2.closing == null ? 'n/d' : Money.fmt(S2.closing, 'EUR')}`),
             h('div', { class: 'field', style: 'margin:0 0 6px' }, sel),
-            cfg.map[S2.key] ? h('div', { style: 'display:flex;align-items:center;gap:8px' }, h('span', { class: 'small' }, 'Importa dal'), date) : null);
+            cfg.map[S2.key] ? h('div', { style: 'display:flex;align-items:center;gap:8px' }, h('span', { class: 'small' }, 'Importa dal'), date) : null,
+            cfg.map[S2.key] && (S2.bank === 'bper' || S2.sec === 'conto') ? h('label', { class: 'small', style: 'display:flex;gap:8px;align-items:center;margin-top:8px' },
+              h('input', { type: 'checkbox', style: 'width:22px;min-height:22px', checked: !!cfg.round[S2.key], onchange: (e) => { cfg.round = { ...cfg.round, [S2.key]: e.target.checked }; upd(); } }),
+              h('span', null, 'Arrotonda le spese all\'euro per eccesso (6,99 → 7 · 3,11 → 4)')) : null);
         })),
         h('p', { class: 'small muted', style: 'margin:6px 2px 0' }, 'La data di inizio proposta è il giorno dopo l\'ultimo movimento che hai registrato a mano su quel conto: quello che c\'è già non viene toccato né duplicato.'),
 
@@ -103,6 +106,8 @@ function openStatementImport() {
           h('div', { class: 'kv' }, h('span', null, 'Già presenti (non duplicati)'), h('b', { class: 'num' }, P.present.length)),
           h('div', { class: 'kv' }, h('span', null, 'Prima della data scelta (ignorati)'), h('b', { class: 'num' }, P.skipped.length)),
           h('div', { class: 'kv' }, h('span', null, 'Previsti dell\'app sostituiti dal movimento reale'), h('b', { class: 'num' }, P.counts.replaced)),
+          P.rounding ? h('div', { class: 'kv' }, h('span', null, 'Arrotondamento delle spese all\'euro'), h('b', { class: 'num' }, signed(-P.rounding))) : null,
+          P.roundups.n ? h('div', { class: 'kv' }, h('span', null, `Arrotondamenti N26 (${P.roundups.n} da pochi cent) non importati`), h('b', { class: 'num' }, signed(P.roundups.sum))) : null,
           P.newAccounts.length ? h('div', { class: 'kv' }, h('span', null, 'Conti nuovi'), h('b', null, P.newAccounts.map((a) => a.name).join(', '))) : null,
           h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'I movimenti nuovi entrano come «da rivedere», con la categoria suggerita dalle tue spese passate quando è sicura. I giri tra conti no.')),
 
@@ -118,7 +123,7 @@ function openStatementImport() {
           bal.length ? h('table', { class: 'tbl' }, h('tr', null, h('th', null, 'Conto'), h('th', null, 'App'), h('th', null, 'Banca'), h('th', null, 'Diff.')),
             bal.map((b) => h('tr', null, h('td', null, b.label.replace('N26 · ', 'N26 ').replace('Bper · ', 'Bper ')), h('td', null, Money.fmt(b.app, 'EUR').replace(' €', '')), h('td', null, Money.fmt(b.bank, 'EUR').replace(' €', '')), h('td', { class: b.diff === 0 ? 'pos' : 'danger' }, b.diff === 0 ? '✓' : signed(b.diff).replace(' €', ''))))) : h('div', { class: 'muted' }, 'Nessun conto collegato'),
           bal.some((b) => b.diff !== 0 && !b.isNew) ? h('div', { style: 'margin-top:12px' },
-            h('p', { class: 'small', style: 'margin:0 0 6px' }, 'Dove c\'è differenza, il saldo dell\'app prima dell\'estratto non era uguale a quello della banca (movimenti vecchi non registrati o arrotondati). Puoi aggiungere una rettifica che allinea al centesimo:'),
+            h('p', { class: 'small', style: 'margin:0 0 6px' }, 'Dove c\'è differenza: una parte sono gli arrotondamenti all\'euro (qui sopra), il resto movimenti vecchi non registrati o registrati con importo diverso. Puoi aggiungere una rettifica che allinea al centesimo:'),
             bal.filter((b) => b.diff !== 0 && !b.isNew).map((b) => h('label', { class: 'row', style: 'gap:10px;border:0;padding:6px 0' },
               h('input', { type: 'checkbox', style: 'width:22px;min-height:22px', checked: !cfg.adjustOff.has(b.key), onchange: (e) => { if (e.target.checked) cfg.adjustOff.delete(b.key); else cfg.adjustOff.add(b.key); upd(); } }),
               h('span', null, `Rettifica ${signed(b.diff)} su ${b.label.replace(/^(N26|Bper) · /, '$1 ')}`)))) : null),

@@ -235,6 +235,36 @@ ok('piano: due conti collegati allo stesso modo non creano importi con virgola m
   for (const x of P.add) for (const k of ['cents', 'toCents']) assert.ok(Number.isSafeInteger(x.tx[k]));
 });
 
+/* ---------- arrotondamento all'euro, nessun conto nuovo ---------- */
+ok('arrotondamento: spese per eccesso (2,50→3), entrate esatte, round-up N26 ignorati senza conto', () => {
+  const m = { 'n26|conto': 'N', 'n26|spazio:Risparmi': 'R', 'n26|spazio:Arrotondamento': null };
+  const st = { 'n26|conto': '2030-01-01', 'n26|spazio:Risparmi': '2030-01-01' };
+  const P = St.plan(set, base(), { map: m, start: st, round: { 'n26|conto': true } }, uid);
+  assert.strictEqual(P.newAccounts.length, 0);
+  const outs = P.add.filter((x) => x.tx.kind === 'out').map((x) => x.tx.cents);
+  assert.deepStrictEqual(outs, [300, 300, 300]);                       // 3 caffè da 2,50
+  assert.strictEqual(P.add.find((x) => x.tx.kind === 'in').tx.cents, 150000); // stipendio esatto
+  assert.strictEqual(P.rounding, 150); assert.strictEqual(P.roundups.n, 1); assert.strictEqual(P.roundups.sum, -50);
+  assert.strictEqual(St.suggestRound(set)['n26|conto'], true);
+  // senza arrotondamento gli importi restano esatti
+  const P0 = St.plan(set, base(), { map: m, start: st, round: {} }, uid);
+  assert.deepStrictEqual(P0.add.filter((x) => x.tx.kind === 'out').map((x) => x.tx.cents), [250, 250, 250]);
+});
+ok('arrotondamento: 6,99→7 e 3,11→4 e un movimento a mano già arrotondato non si duplica', () => {
+  const lines = N26_JAN.map((l) => l.replace('Caffè Bar  05.01.2030 -2,50€', 'Phone Co  05.01.2030 -6,99€').replace(/Caffè Bar  21\.01\.2030 -2,50€/g, 'Shop  21.01.2030 -3,11€').replace('Operazioni in uscita -8,00€', 'Operazioni in uscita -13,60€').replace('+1.642,00€', '+1.636,40€').replace('Il tuo nuovo saldo +1.636,40€', 'Il tuo nuovo saldo +1.636,40€'));
+  // saldo: 50 -6,99 +100 +1500 -0,50 -3,11 -3,11 = 1636,29  (corretto sotto)
+  const fixed = lines.map((l) => l.replace('+1.636,40€', '+1.636,29€').replace('-13,60€', '-13,71€'));
+  const p = St.parseLines(fixed, 'x.pdf'); assert.ok(p.sections.conto.ok, p.warnings.join(';'));
+  const s2 = St.combine([p]);
+  const d = base(); d.transactions.push(tx({ id: 'M7', kind: 'out', date: '2030-01-05', accountId: 'N', cents: 700 }));
+  const m = { 'n26|conto': 'N', 'n26|spazio:Risparmi': 'R', 'n26|spazio:Arrotondamento': null };
+  const st = { 'n26|conto': '2030-01-01', 'n26|spazio:Risparmi': '2030-01-01' };
+  const P = St.plan(s2, d, { map: m, start: st, round: { 'n26|conto': true } }, uid);
+  assert.strictEqual(P.present.length, 1);                              // il 7,00 a mano = 6,99 della banca
+  assert.deepStrictEqual(P.add.filter((x) => x.tx.kind === 'out').map((x) => x.tx.cents), [400, 400]); // 3,11→4 due volte
+  assert.strictEqual(P.rounding, 89 + 89);
+});
+
 /* ---------- Bper nel piano ---------- */
 ok('piano Bper: saldo disponibile = contabile + da contabilizzare, importi esatti', () => {
   const s = St.combine([pB]);

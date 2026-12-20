@@ -369,7 +369,7 @@ const Statements = (() => {
       let pick = null, top = 0;
       for (const a of cands) { const sc = score(a) * 2 + (a.archived ? 0 : 1) / 2; if (score(a) > 0 && sc > top) { top = sc; pick = a; } }
       if (!pick) { const act = cands.filter((a) => !a.archived); if (act.length === 1) pick = act[0]; }
-      out[S.key] = pick ? pick.id : 'new';
+      out[S.key] = pick ? pick.id : (S.bank === 'n26' && S.sec !== 'conto' ? null : 'new'); // gli Spazi senza un tuo conto non creano conti nuovi
     }
     return out;
   }
@@ -396,7 +396,7 @@ const Statements = (() => {
     const uid = uidFn || (() => 'T' + Math.random().toString(36).slice(2) + Date.now().toString(36));
     const suggest = makeSuggester(data);
     const accById = new Map(data.accounts.map((a) => [a.id, a]));
-    const res = { add: [], remove: [], replaced: [], present: [], skipped: [], newAccounts: [], adjust: [], leftover: [], balances: [], counts: {}, warnings: [] };
+    const res = { rounding: 0, roundups: { n: 0, sum: 0 }, add: [], remove: [], replaced: [], present: [], skipped: [], newAccounts: [], adjust: [], leftover: [], balances: [], counts: {}, warnings: [] };
 
     // conti nuovi
     const mapId = {};
@@ -423,10 +423,12 @@ const Statements = (() => {
       if (t.auto) { autos.push({ t, used: false }); continue; }
       for (const id of new Set([t.accountId, t.toAccountId])) { if (!id) continue; if (!manual.has(id)) manual.set(id, []); manual.get(id).push({ t, used: false, id }); }
     }
-    const findManual = (accId, e) => {
+    const findManual = (accId, e, alt) => {
       let best = null;
       for (const c of manual.get(accId) || []) {
-        if (c.used || c.t.kind === 'adj' || eff(c.t, accId) !== e.cents) continue;
+        if (c.used || c.t.kind === 'adj') continue;
+        const ef = eff(c.t, accId);
+        if (ef !== e.cents && ef !== alt) continue;
         const dd = Math.abs(dayDiff(msToIso(c.t.date), e.date));
         if (dd <= 4 && (!best || dd < best.dd)) best = { c, dd };
       }
@@ -472,9 +474,11 @@ const Statements = (() => {
         if (!inScope(e)) { res.skipped.push({ e, why: 'fuori periodo' }); continue; }
         if (knownKs.has(e.id)) { res.present.push({ e, why: 'già importato' }); continue; }
         const accId = mapId[e.sectionKey];
-        const mt = findManual(accId, e);
+        const kind = e.cents < 0 ? 'out' : 'in', exactAbs = Math.abs(e.cents);
+        // spese arrotondate per eccesso all'euro (6,99 → 7; 3,11 → 4), come le registri a mano; le entrate restano esatte
+        const abs = kind === 'out' && cfg.round && cfg.round[e.sectionKey] ? Math.ceil(exactAbs / 100) * 100 : exactAbs;
+        const mt = findManual(accId, e, kind === 'out' ? -abs : abs);
         if (mt) { mt.used = true; res.present.push({ e, t: mt.t, why: 'già registrato' }); continue; }
-        const kind = e.cents < 0 ? 'out' : 'in', abs = Math.abs(e.cents);
         const f = { kind, accountId: accId, cents: abs, note: noteFor(e), splits: [] };
         const a = findAuto(kind, [accId], abs, 0, e.date, true);
         if (a) {
@@ -485,6 +489,7 @@ const Statements = (() => {
         if (f.splits.length === 1) f.splits[0].cents = abs;
         const tx = mkTx({ date: e.date, f, ks: [e.id] });
         if (e.status === 'pending') tx.note = (tx.note ? tx.note + ' · ' : '') + 'da contabilizzare';
+        if (kind === 'out') res.rounding += abs - exactAbs;
         res.add.push({ tx, e });
       } else {
         const o = u.out, i = u.in;
@@ -493,6 +498,9 @@ const Statements = (() => {
         const known = knownKs.has(o.id) || knownKs.has(i.id);
         if (known) { res.present.push({ e: o, why: 'già importato' }); continue; }
         if (!lo && !li) { res.skipped.push({ e: o, why: 'fuori periodo' }); continue; }
+        // «Regola per arrotondare» di N26 (pochi centesimi verso lo Spazio Arrotondamento) senza un conto tuo: li sostituisce l'arrotondamento all'euro
+        const ruSide = [o, i].find((x) => x.section === 'spazio:Arrotondamento');
+        if (ruSide && !mapId[ruSide.sectionKey] && Math.abs(o.cents) < 100) { res.roundups.n++; res.roundups.sum += (o.section === 'conto' ? o : i).cents; res.skipped.push({ e: o, why: 'arrotondamento' }); continue; }
         // ogni metà conta solo se il suo conto è collegato, la data è nel periodo scelto e non è già registrata a mano
         const mo = lo ? findManual(aO, o) : null, mi = li ? findManual(aI, i) : null;
         if (mo) mo.used = true; if (mi) mi.used = true;
@@ -542,6 +550,8 @@ const Statements = (() => {
     return { id: (uidFn || (() => 'A' + Date.now()))(), kind: 'adj', date: isoToMs(b.to), accountId: b.accountId, cents: b.diff, toAccountId: null, toCents: 0, splits: [], note: 'Rettifica al saldo dell\'estratto conto del ' + fmtIso(b.to), auto: false, planId: null, pending: true, atts: [], ext: { src: 'stmt-adj' } };
   }
 
-  return { cents, itemsToLines, pdfToLines, detect, parseN26, parseBper, parseLines, combine, suggestMapping, suggestStart, plan, adjustTx, balanceAt, makeSuggester, noteFor, isoToMs, msToIso, fmtIso, dayDiff, eff };
+  // arrotondamento all'euro per eccesso: predefinito per N26 (come registri a mano), non per Bper (lì gli importi sono esatti)
+  const suggestRound = (set) => Object.fromEntries(Object.values(set.sections).map((S) => [S.key, S.bank === 'n26' && S.sec === 'conto']));
+  return { suggestRound, cents, itemsToLines, pdfToLines, detect, parseN26, parseBper, parseLines, combine, suggestMapping, suggestStart, plan, adjustTx, balanceAt, makeSuggester, noteFor, isoToMs, msToIso, fmtIso, dayDiff, eff };
 })();
 if (typeof module !== 'undefined') module.exports = { Statements };
